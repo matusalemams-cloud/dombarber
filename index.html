@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<title>DomBarber Fidelidade</title>
+<style>
+:root{--bg:#f3f1ec;--card:#fff;--ink:#14213d;--mut:#5b6478;--red:#c8202f;--ok:#1d7a4d;--line:#d9d5cb;--on:#14213d;--off:#e6e2d8}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1626;--card:#18233b;--ink:#f1efe8;--mut:#9aa5bd;--red:#ef4b59;--ok:#4cc38a;--line:#2b3957;--on:#f1efe8;--off:#2b3957;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top,0px) 14px calc(40px + env(safe-area-inset-bottom,0px))}
+h1{font:800 22px/1.1 Georgia,"Times New Roman",serif;margin:0}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 0 10px;gap:8px}
+.pole{height:6px;border-radius:3px;margin-top:10px;background:repeating-linear-gradient(135deg,var(--red) 0 10px,#fff 10px 20px,#2b5bd7 20px 30px)}
+button,input{font:inherit;color:inherit}
+button{border:0;border-radius:10px;padding:12px 14px;background:var(--ink);color:var(--bg);font-weight:700;min-height:46px}
+button:disabled{opacity:.5}
+button.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+button.red{background:var(--red);color:#fff}
+button.ok{background:var(--ok);color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid #2b5bd7;outline-offset:2px}
+input{width:100%;padding:12px;border-radius:10px;border:1.5px solid var(--line);background:var(--card);min-height:46px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.card{background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.cli{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;background:var(--card);color:var(--ink);border:1.5px solid var(--line);margin:8px 0;gap:8px}
+.cli small{color:var(--mut);font-weight:500;display:block}
+.tag{font-size:13px;color:var(--mut);font-weight:600}
+.stamps{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.s{width:30px;height:30px;border-radius:50%;border:2px solid var(--on);background:var(--off)}
+.s.f{background:var(--on)}
+.big .s{width:36px;height:36px}
+.msg{color:var(--mut);text-align:center;padding:24px 8px}
+.err{color:var(--red);font-weight:600;margin:8px 0}
+h2{margin:0;font-size:18px}
+label{display:block;font-size:14px;color:var(--mut);margin:10px 0 4px}
+.toast{position:fixed;left:14px;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:12px;border-radius:10px;text-align:center;font-weight:700}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<main id="app"></main>
+<div class="toast" id="toast" hidden></div>
+<script>
+var SHOP="DomBarber";
+var SB="https://vowebwhucptkgtybuxtn.supabase.co";
+var KEY="sb_publishable_r4bRJIG-v4_EQz09VZwtCQ_v5KxH9Cr";
+var SK="dombarber_session";
+var sess=null,clients=[],cfg={goal_corte:10,goal_barba:8},view="list",sel=null,q="",busy=false;
+try{sess=JSON.parse(localStorage.getItem(SK)||"null")}catch(e){}
+
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function digits(s){return String(s).replace(/\D/g,"")}
+function toast(t){var e=document.getElementById("toast");e.textContent=t;e.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(function(){e.hidden=true},2400)}
+function saveSess(){try{if(sess)localStorage.setItem(SK,JSON.stringify(sess));else localStorage.removeItem(SK)}catch(e){}}
+function head(extra){
+ document.getElementById("top").innerHTML='<div class="pole"></div><header><h1>'+SHOP+'</h1><div>'+(extra||"")+'</div></header>';
+}
+
+/* ---------- acesso ao servidor ---------- */
+async function http(path,method,body,tok){
+ var h={apikey:KEY,"Content-Type":"application/json"};
+ if(tok)h.Authorization="Bearer "+tok;
+ if(method&&method!=="GET")h.Prefer="return=representation";
+ var r=await fetch(SB+path,{method:method||"GET",headers:h,body:body?JSON.stringify(body):undefined});
+ var t=await r.text(),d=null;try{d=t?JSON.parse(t):null}catch(e){}
+ return{ok:r.ok,status:r.status,data:d};
+}
+async function refresh(){
+ if(!sess||!sess.refresh_token)return false;
+ var r=await http("/auth/v1/token?grant_type=refresh_token","POST",{refresh_token:sess.refresh_token});
+ if(!r.ok||!r.data||!r.data.access_token)return false;
+ sess={access_token:r.data.access_token,refresh_token:r.data.refresh_token};saveSess();return true;
+}
+async function api(path,method,body){
+ var r=await http(path,method,body,sess&&sess.access_token);
+ if(r.status===401||(r.data&&r.data.code==="PGRST301")){
+  if(await refresh())r=await http(path,method,body,sess.access_token);
+  else{sess=null;saveSess();renderOwner();return{ok:false,status:401,data:null}}
+ }
+ return r;
+}
+
+/* ---------- cliente (link pessoal) ---------- */
+var token=new URLSearchParams(location.search).get("c");
+async function loadCard(first){
+ var r=await http("/rest/v1/rpc/get_card","POST",{p_token:token},null);
+ var a=document.getElementById("app");
+ if(!r.ok){if(first)a.innerHTML='<p class="msg">N\u00e3o foi poss\u00edvel carregar agora. Verifique a internet e tente de novo.</p><button style="width:100%" onclick="loadCard(true)">Tentar de novo</button>';return}
+ var c=r.data&&r.data[0];
+ if(!c){a.innerHTML='<p class="msg">Cart\u00e3o n\u00e3o encontrado. Pe\u00e7a um novo link na barbearia.</p>';return}
+ a.innerHTML='<div class="card"><h2>Ol\u00e1, '+esc(c.name.split(" ")[0])+'!</h2><div class="tag">Seu cart\u00e3o fidelidade</div></div>'+pub("Corte",c.corte,c.goal_corte)+pub("Barba",c.barba,c.goal_barba)+'<p class="msg">Atualiza sozinho a cada visita.</p>';
+}
+function pub(nome,n,g){
+ var d="";for(var i=0;i<g;i++)d+='<span class="s'+(i<Math.min(n,g)?" f":"")+'"></span>';
+ var f=n>=g;
+ return '<div class="card big"><div style="display:flex;justify-content:space-between"><h2>'+nome+'</h2><span class="tag">'+Math.min(n,g)+' de '+g+'</span></div><div class="stamps">'+d+'</div>'+(f?'<p style="color:var(--ok);font-weight:800;margin:0">Pr\u00eamio liberado: '+nome.toLowerCase()+' gr\u00e1tis!</p>':'<p class="tag" style="margin:0">Faltam '+(g-n)+' para o '+nome.toLowerCase()+' gr\u00e1tis</p>')+'</div>';
+}
+
+/* ---------- dono ---------- */
+function loginHtml(err){
+ return '<div class="card"><h2>Entrar</h2><label for="em">E-mail</label><input id="em" type="email" autocomplete="username"><label for="pw">Senha</label><input id="pw" type="password" autocomplete="current-password"><div class="err" id="le">'+(err||"")+'</div><button class="red" style="width:100%" id="lb" onclick="login()">Entrar</button></div>';
+}
+async function login(){
+ var em=document.getElementById("em").value.trim(),pw=document.getElementById("pw").value;
+ if(!em||!pw){document.getElementById("le").textContent="Informe e-mail e senha.";return}
+ document.getElementById("lb").disabled=true;
+ var r;try{r=await http("/auth/v1/token?grant_type=password","POST",{email:em,password:pw})}catch(e){document.getElementById("le").textContent="Sem conex\u00e3o com a internet.";document.getElementById("lb").disabled=false;return}
+ if(!r.ok||!r.data||!r.data.access_token){document.getElementById("le").textContent="E-mail ou senha incorretos.";document.getElementById("lb").disabled=false;return}
+ sess={access_token:r.data.access_token,refresh_token:r.data.refresh_token};saveSess();view="list";renderOwner();
+}
+function logout(){sess=null;saveSess();clients=[];renderOwner()}
+async function loadAll(){
+ var a=await api("/rest/v1/clients?select=*&order=created_at.desc");
+ var s=await api("/rest/v1/settings?id=eq.1&select=*");
+ if(a.ok&&Array.isArray(a.data))clients=a.data;
+ if(s.ok&&s.data&&s.data[0])cfg=s.data[0];
+ return a.ok;
+}
+async function renderOwner(){
+ var app=document.getElementById("app");
+ if(!sess){head("");app.innerHTML=loginHtml();return}
+ head('<button class="ghost" onclick="'+(view==="list"?"go('cfg')":"go('list')")+'">'+(view==="list"?"Ajustes":"Voltar")+'</button>');
+ if(view==="list"&&!clients.length&&!busy){busy=true;app.innerHTML='<p class="msg">Carregando...</p>';await loadAll();busy=false;if(!sess)return}
+ if(view==="list")app.innerHTML=listHtml();
+ else if(view==="new")app.innerHTML=newHtml();
+ else if(view==="cli")app.innerHTML=cliHtml();
+ else app.innerHTML=cfgHtml();
+ var s=document.getElementById("q");if(s)s.oninput=function(){q=s.value;document.getElementById("lst").innerHTML=rows()};
+}
+function go(v,id){view=v;sel=id||null;renderOwner()}
+function rows(){
+ var t=q.trim().toLowerCase(),d=digits(q);
+ var l=clients.filter(function(c){return !t||c.name.toLowerCase().indexOf(t)>-1||(d&&digits(c.phone).indexOf(d)>-1)});
+ if(!l.length)return '<p class="msg">'+(clients.length?"Nenhum cliente encontrado.":"Nenhum cliente ainda. Toque em Novo cliente.")+'</p>';
+ return l.map(function(c){
+  var pr=[];if(c.corte>=cfg.goal_corte)pr.push("corte gr\u00e1tis");if(c.barba>=cfg.goal_barba)pr.push("barba gr\u00e1tis");
+  return '<button class="cli" onclick="go(\'cli\',\''+c.id+'\')"><span>'+esc(c.name)+'<small>'+esc(c.phone)+'</small></span><span class="tag" style="color:'+(pr.length?'var(--ok)':'')+'">'+(pr.length?"Pr\u00eamio: "+pr.join(" + "):"Corte "+c.corte+"/"+cfg.goal_corte+" \u00b7 Barba "+c.barba+"/"+cfg.goal_barba)+'</span></button>';
+ }).join("");
+}
+function listHtml(){return '<input id="q" type="search" placeholder="Buscar por nome ou telefone" value="'+esc(q)+'"><div style="margin:10px 0"><button class="red" style="width:100%" onclick="go(\'new\')">Novo cliente</button></div><div id="lst">'+rows()+'</div>'}
+function newHtml(){return '<div class="card"><h2>Novo cliente</h2><label for="n">Nome</label><input id="n" autocomplete="off"><label for="t">Telefone (com DDD)</label><input id="t" type="tel" inputmode="tel"><div class="row" style="margin-top:14px"><button class="ghost" onclick="go(\'list\')">Cancelar</button><button class="red" id="sv" onclick="addC()">Salvar cliente</button></div></div>'}
+async function addC(){
+ var n=document.getElementById("n").value.trim(),t=document.getElementById("t").value.trim();
+ if(!n||digits(t).length<10){toast("Informe o nome e o telefone com DDD");return}
+ document.getElementById("sv").disabled=true;
+ var r=await api("/rest/v1/clients","POST",{name:n,phone:t});
+ if(!r.ok){document.getElementById("sv").disabled=false;toast(r.status===409?"Esse telefone j\u00e1 est\u00e1 cadastrado":"N\u00e3o foi poss\u00edvel salvar");return}
+ clients.unshift(r.data[0]);q="";go("cli",r.data[0].id);toast("Cliente cadastrado");
+}
+function find(){return clients.filter(function(c){return c.id===sel})[0]}
+function stampCard(c,k,nome,g){
+ var n=c[k],d="";for(var i=0;i<g;i++)d+='<span class="s'+(i<Math.min(n,g)?" f":"")+'"></span>';
+ return '<div class="card"><div style="display:flex;justify-content:space-between"><h2>'+nome+'</h2><span class="tag">'+Math.min(n,g)+' de '+g+'</span></div><div class="stamps">'+d+'</div>'+
+ (n>=g?'<p style="color:var(--ok);font-weight:800;margin:0 0 10px">Pr\u00eamio liberado: '+nome.toLowerCase()+' gr\u00e1tis</p><button class="ok" style="width:100%;margin-bottom:8px" onclick="redeem(\''+k+'\')">Dar baixa no pr\u00eamio</button>':'')+
+ '<div class="row"><button onclick="add(\''+k+'\',1)">+1 '+nome+'</button><button class="ghost" style="flex:0 0 70px" onclick="add(\''+k+'\',-1)" aria-label="Desfazer um carimbo">\u22121</button></div></div>';
+}
+function cliHtml(){
+ var c=find();if(!c){view="list";return listHtml()}
+ return '<div class="card"><h2>'+esc(c.name)+'</h2><div class="tag">'+esc(c.phone)+'</div></div>'+stampCard(c,"corte","Corte",cfg.goal_corte)+stampCard(c,"barba","Barba",cfg.goal_barba)+
+ '<div class="card"><button class="ok" style="width:100%" onclick="sendLink()">Enviar cart\u00e3o no WhatsApp</button><button class="ghost" style="width:100%;margin-top:8px" onclick="copyLink()">Copiar link do cliente</button></div>'+
+ '<div class="row" id="delrow"><button class="ghost" onclick="go(\'list\')">Clientes</button><button class="ghost" onclick="del()">Excluir</button></div>';
+}
+async function setCount(c,k,v){
+ var b={};b[k]=v;
+ var r=await api("/rest/v1/clients?id=eq."+c.id,"PATCH",b);
+ if(!r.ok){toast("Falhou. Verifique a internet");return false}
+ c[k]=r.data[0][k];renderOwner();return true;
+}
+async function add(k,d){
+ var c=find();if(d<0&&c[k]<=0)return;
+ var g=k==="corte"?cfg.goal_corte:cfg.goal_barba;
+ if(await setCount(c,k,c[k]+d)){if(d>0&&c[k]===g)toast("Pr\u00eamio liberado!");else if(d>0)toast("Carimbo adicionado")}
+}
+async function redeem(k){
+ var c=find(),g=k==="corte"?cfg.goal_corte:cfg.goal_barba;if(c[k]<g)return;
+ if(await setCount(c,k,c[k]-g))toast("Baixa feita");
+}
+function link(c){return location.origin+location.pathname+"?c="+c.token}
+function sendLink(){
+ var c=find(),d=digits(c.phone);if(d.length<=11)d="55"+d;
+ var t="\ud83d\udc88 "+SHOP+"\nOl\u00e1, "+c.name.split(" ")[0]+"! Acompanhe seu cart\u00e3o fidelidade por aqui:\n"+link(c);
+ window.open("https://wa.me/"+d+"?text="+encodeURIComponent(t),"_blank");
+}
+function copyLink(){
+ var l=link(find());
+ try{navigator.clipboard.writeText(l).then(function(){toast("Link copiado")},function(){toast("N\u00e3o foi poss\u00edvel copiar")})}catch(e){toast("N\u00e3o foi poss\u00edvel copiar")}
+}
+async function del(){
+ var b=document.getElementById("delrow").lastElementChild;
+ if(!del.arm){del.arm=true;b.textContent="Confirmar exclus\u00e3o";b.className="red";setTimeout(function(){del.arm=false;if(view==="cli")renderOwner()},4000);return}
+ del.arm=false;var r=await api("/rest/v1/clients?id=eq."+sel,"DELETE");
+ if(!r.ok){toast("N\u00e3o foi poss\u00edvel excluir");return}
+ clients=clients.filter(function(c){return c.id!==sel});go("list");toast("Cliente exclu\u00eddo");
+}
+function cfgHtml(){
+ return '<div class="card"><h2>Metas do pr\u00eamio</h2><label for="gc">Cortes para ganhar 1 corte gr\u00e1tis</label><input id="gc" type="number" min="1" max="30" value="'+cfg.goal_corte+'"><label for="gb">Barbas para ganhar 1 barba gr\u00e1tis</label><input id="gb" type="number" min="1" max="30" value="'+cfg.goal_barba+'"><button class="red" style="width:100%;margin-top:14px" onclick="saveCfg()">Salvar metas</button></div><div class="card"><button class="ghost" style="width:100%" onclick="logout()">Sair da conta</button></div>';
+}
+async function saveCfg(){
+ var a=parseInt(document.getElementById("gc").value,10),b=parseInt(document.getElementById("gb").value,10);
+ if(!(a>=1&&a<=30&&b>=1&&b<=30)){toast("Use n\u00fameros de 1 a 30");return}
+ var r=await api("/rest/v1/settings?id=eq.1","PATCH",{goal_corte:a,goal_barba:b});
+ if(!r.ok){toast("N\u00e3o foi poss\u00edvel salvar");return}
+ cfg=r.data[0];toast("Metas salvas");go("list");
+}
+
+/* ---------- in\u00edcio ---------- */
+if(token){
+ head("");document.getElementById("app").innerHTML='<p class="msg">Carregando seu cart\u00e3o...</p>';
+ loadCard(true);setInterval(function(){if(!document.hidden)loadCard(false)},30000);
+}else renderOwner();
+</script>
+</body>
+</html>
